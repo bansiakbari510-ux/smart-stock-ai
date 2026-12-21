@@ -1,11 +1,7 @@
 <?php
 $page_title = 'User Feedbacks';
-require_once dirname(__DIR__) . '/config/config.php';
+require_once dirname(__DIR__) . '/super-admin/includes/header.php';
 require_once dirname(__DIR__) . '/config/db.php';
-require_once dirname(__DIR__) . '/includes/header.php';
-
-// Access control: strictly require Admin role
-requireRoles(['Superadmin']);
 
 // Pagination settings
 $limit = 10;
@@ -13,13 +9,13 @@ $page = isset($_GET['page']) ? max(1, intval($_GET['page'])) : 1;
 $offset = ($page - 1) * $limit;
 
 // Filters / Sorting
-$sort_by = $_GET['sort_by'] ?? 'created_at';
+$sort_by = $_GET['sort_by'] ?? 'submitted_at';
 $sort_order = $_GET['sort_order'] ?? 'DESC';
 $rating_filter = isset($_GET['rating']) ? intval($_GET['rating']) : 0;
 
-$allowed_sort = ['created_at', 'rating'];
+$allowed_sort = ['submitted_at', 'rating'];
 if (!in_array($sort_by, $allowed_sort)) {
-    $sort_by = 'created_at';
+    $sort_by = 'submitted_at';
 }
 $sort_dir = strtoupper($sort_order) === 'ASC' ? 'ASC' : 'DESC';
 
@@ -102,6 +98,10 @@ function renderStars($rating) {
 }
 ?>
 
+<div class="container-fluid mt-2">
+    <div class="d-flex justify-content-between align-items-center mb-4">
+        <h2 class="h3 text-white m-0">System User Feedback</h2>
+    </div>
 
     <!-- Analytics Dashboard Cards -->
     <div class="row g-4 mb-4">
@@ -130,7 +130,7 @@ function renderStars($rating) {
                             <span class="text-muted text-nowrap" style="width: 50px;"><?php echo $star; ?> Star</span>
                             <div class="progress flex-grow-1" style="height: 8px; background-color: rgba(255, 255, 255, 0.05);">
                                 <div class="progress-bar bg-warning" role="progressbar" style="width: <?php echo $percent; ?>%;" aria-valuenow="<?php echo $percent; ?>" aria-valuemin="0" aria-valuemax="100"></div>
-                            </div>
+                             </div>
                             <span class="text-white text-end" style="width: 40px; font-size: 0.9rem;"><?php echo $count; ?></span>
                         </div>
                     <?php endfor; ?>
@@ -158,7 +158,7 @@ function renderStars($rating) {
                 <label for="sort_by" class="form-label text-muted">Sort By</label>
                 <div class="d-flex gap-2">
                     <select class="form-select glass-select" id="sort_by" name="sort_by">
-                        <option value="created_at" <?php echo $sort_by === 'created_at' ? 'selected' : ''; ?>>Date Submitted</option>
+                        <option value="submitted_at" <?php echo $sort_by === 'submitted_at' ? 'selected' : ''; ?>>Date Submitted</option>
                         <option value="rating" <?php echo $sort_by === 'rating' ? 'selected' : ''; ?>>Rating Score</option>
                     </select>
                     <select class="form-select glass-select" name="sort_order" style="max-width: 100px;">
@@ -205,8 +205,8 @@ function renderStars($rating) {
                                         <?php echo renderStars($fb['rating']); ?>
                                     </div>
                                 </td>
-                                <td class="text-white" style="word-break: break-word;"><?php echo sanitize($fb['comments']); ?></td>
-                                <td><?php echo date('Y-m-d H:i', strtotime($fb['created_at'])); ?></td>
+                                <td class="text-white" style="word-break: break-word;"><?php echo sanitize($fb['feedback']); ?></td>
+                                <td><?php echo date('Y-m-d H:i', strtotime($fb['submitted_at'])); ?></td>
                             </tr>
                         <?php endforeach; ?>
                     <?php endif; ?>
@@ -225,7 +225,7 @@ function renderStars($rating) {
                     </li>
                     <?php for ($i = 1; $i <= $total_pages; $i++): ?>
                         <li class="page-item <?php echo $page === $i ? 'active' : ''; ?>">
-                            <a class="page-link <?php echo $page === $i ? 'bg-primary border-primary text-white' : 'bg-transparent border-secondary text-muted'; ?>" href="?page=<?php echo $i; ?>&rating=<?php echo $rating_filter; ?>&sort_by=<?php echo $sort_by; ?>&sort_order=<?php echo $sort_order; ?>">
+                            <a class="page-link <?php echo $page === $i ? 'bg-danger border-danger text-white' : 'bg-transparent border-secondary text-muted'; ?>" href="?page=<?php echo $i; ?>&rating=<?php echo $rating_filter; ?>&sort_by=<?php echo $sort_by; ?>&sort_order=<?php echo $sort_order; ?>">
                                 <?php echo $i; ?>
                             </a>
                         </li>
@@ -241,4 +241,4 @@ function renderStars($rating) {
     </div>
 </div>
 
-<?php require_once dirname(__DIR__) . '/includes/footer.php'; ?>
+<?php require_once dirname(__DIR__) . '/super-admin/includes/footer.php'; ?>

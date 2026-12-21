@@ -1,11 +1,7 @@
 <?php
 $page_title = 'Contact Submissions';
-require_once dirname(__DIR__) . '/config/config.php';
+require_once dirname(__DIR__) . '/super-admin/includes/header.php';
 require_once dirname(__DIR__) . '/config/db.php';
-require_once dirname(__DIR__) . '/includes/header.php';
-
-// Access control: strictly require Admin role
-requireRoles(['Superadmin']);
 
 // Pagination settings
 $limit = 10;
@@ -45,7 +41,7 @@ try {
     // 2. Main query
     $query = "SELECT * FROM contact_submissions" 
               . $where_clause . 
-              " ORDER BY created_at DESC LIMIT :limit OFFSET :offset";
+              " ORDER BY submitted_at DESC LIMIT :limit OFFSET :offset";
               
     $stmt = $db->prepare($query);
     
@@ -68,6 +64,11 @@ try {
     $total_pages = 1;
 }
 ?>
+
+<div class="container-fluid mt-2">
+    <div class="d-flex justify-content-between align-items-center mb-4">
+        <h2 class="h3 text-white m-0">Contact Submissions</h2>
+    </div>
 
     <!-- Search Panel -->
     <div class="card glass-card p-4 mb-4">
@@ -114,7 +115,7 @@ try {
                                 <td><a href="mailto:<?php echo sanitize($sub['email']); ?>" class="text-info text-decoration-none"><?php echo sanitize($sub['email']); ?></a></td>
                                 <td class="text-white"><?php echo sanitize($sub['subject']); ?></td>
                                 <td class="text-muted text-truncate" style="max-width: 200px;"><?php echo sanitize($sub['message']); ?></td>
-                                <td><?php echo date('Y-m-d H:i', strtotime($sub['created_at'])); ?></td>
+                                <td><?php echo date('Y-m-d H:i', strtotime($sub['submitted_at'])); ?></td>
                             </tr>
 
                             <!-- Modal for Submissions Detail -->
@@ -122,7 +123,7 @@ try {
                                 <div class="modal-dialog modal-dialog-centered">
                                     <div class="modal-content glass-card border border-secondary text-white" style="background-color: #151E3D;">
                                         <div class="modal-header border-secondary" style="border-bottom: 1px solid var(--glass-border) !important;">
-                                            <h5 class="modal-title" id="msgModalLabel<?php echo $sub['id']; ?>"><i class="bi bi-envelope-open-fill text-primary me-2"></i>Message Details</h5>
+                                            <h5 class="modal-title" id="msgModalLabel<?php echo $sub['id']; ?>"><i class="bi bi-envelope-open-fill text-danger me-2"></i>Message Details</h5>
                                             <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
                                         </div>
                                         <div class="modal-body">
@@ -136,7 +137,7 @@ try {
                                             </div>
                                             <div class="mb-3">
                                                 <small class="text-muted d-block font-monospace">Date</small>
-                                                <span><?php echo date('Y-m-d H:i:s', strtotime($sub['created_at'])); ?></span>
+                                                <span><?php echo date('Y-m-d H:i:s', strtotime($sub['submitted_at'])); ?></span>
                                             </div>
                                             <hr class="border-secondary" style="border-top: 1px solid var(--glass-border) !important;">
                                             <div class="mb-2">
@@ -146,7 +147,7 @@ try {
                                         </div>
                                         <div class="modal-footer border-secondary" style="border-top: 1px solid var(--glass-border) !important;">
                                             <button type="button" class="btn btn-outline-light" data-bs-dismiss="modal">Close</button>
-                                            <a href="mailto:<?php echo sanitize($sub['email']); ?>?subject=Re: <?php echo urlencode($sub['subject']); ?>" class="btn btn-primary"><i class="bi bi-reply-fill me-1"></i> Reply via Email</a>
+                                            <a href="mailto:<?php echo sanitize($sub['email']); ?>?subject=Re: <?php echo urlencode($sub['subject']); ?>" class="btn btn-danger"><i class="bi bi-reply-fill me-1"></i> Reply via Email</a>
                                         </div>
                                     </div>
                                 </div>
@@ -168,7 +169,7 @@ try {
                     </li>
                     <?php for ($i = 1; $i <= $total_pages; $i++): ?>
                         <li class="page-item <?php echo $page === $i ? 'active' : ''; ?>">
-                            <a class="page-link <?php echo $page === $i ? 'bg-primary border-primary text-white' : 'bg-transparent border-secondary text-muted'; ?>" href="?page=<?php echo $i; ?>&search=<?php echo urlencode($search); ?>">
+                            <a class="page-link <?php echo $page === $i ? 'bg-danger border-danger text-white' : 'bg-transparent border-secondary text-muted'; ?>" href="?page=<?php echo $i; ?>&search=<?php echo urlencode($search); ?>">
                                 <?php echo $i; ?>
                             </a>
                         </li>
@@ -184,4 +185,4 @@ try {
     </div>
 </div>
 
-<?php require_once dirname(__DIR__) . '/includes/footer.php'; ?>
+<?php require_once dirname(__DIR__) . '/super-admin/includes/footer.php'; ?>

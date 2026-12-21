@@ -1,201 +1,226 @@
 <?php
-$page_title = 'Sales History (Invoices)';
-require_once dirname(__DIR__) . '/config/config.php';
+$page_title = 'Client & Business Management';
+require_once dirname(__DIR__) . '/super-admin/includes/header.php';
 require_once dirname(__DIR__) . '/config/db.php';
-require_once dirname(__DIR__) . '/includes/header.php';
 
-$db = Database::getInstance()->getConnection();
-
-// 1. Inputs & Filters
-$search = trim($_GET['search'] ?? '');
-$start_date = trim($_GET['start_date'] ?? '');
-$end_date = trim($_GET['end_date'] ?? '');
-
-$where_clauses = [];
-$params = [];
-
-if (!empty($search)) {
-    // COALESCE converts NULL values to empty strings or default text so LIKE works cleanly
-    $where_clauses[] = "(
-        b.bill_number LIKE :s1 
-        OR COALESCE(b.customer_name, '') LIKE :s2 
-        OR (b.customer_name IS NULL AND :s3 LIKE '%walk-in%')
-        OR COALESCE(b.customer_phone, '') LIKE :s4
-    )";
-    
-    // Pass distinct named parameters for PDO safety
-    $params[':s1'] = '%' . $search . '%';
-    $params[':s2'] = '%' . $search . '%';
-    $params[':s3'] = $search;
-    $params[':s4'] = '%' . $search . '%';
-}
-// AFTER
-if (!empty($start_date)) {
-    $where_clauses[] = "DATE(b.sale_date) >= :start_date";
-    $params[':start_date'] = $start_date;
-}
-if (!empty($end_date)) {
-    $where_clauses[] = "DATE(b.sale_date) <= :end_date";
-    $params[':end_date'] = $end_date;
-}
-
-$where_sql = "";
-if (count($where_clauses) > 0) {
-    $where_sql = "WHERE " . implode(" AND ", $where_clauses);
-}
+$success = '';
+$error = '';
 
 try {
-    // 2. Fetch KPI summary data for the current filters
-    $kpi_query = "SELECT COUNT(*) as total_bills, SUM(subtotal) as total_subtotal, SUM(gst_amount) as total_gst, SUM(grand_total) as total_revenue
-                  FROM bills b
-                  $where_sql";
-    $kpi_stmt = $db->prepare($kpi_query);
-    $kpi_stmt->execute($params);
-    $kpis = $kpi_stmt->fetch();
-
-    $total_bills_count = $kpis['total_bills'] ?? 0;
-    $total_subtotal = $kpis['total_subtotal'] ?? 0.00;
-    $total_gst = $kpis['total_gst'] ?? 0.00;
-    $total_revenue_generated = $kpis['total_revenue'] ?? 0.00;
-
-   // 3. Pagination setup
-$limit = 15; // Records per page
-
-// Calculate total pages based on count, but hard-cap at 5
-$calculated_pages = ceil($total_bills_count / $limit);
-$total_pages = min(5, max(1, $calculated_pages));
-
-// Retrieve current requested page
-$page = isset($_GET['page']) ? intval($_GET['page']) : 1;
-
-// Strictly clamp requested page between 1 and 5
-if ($page < 1) {
-    $page = 1;
-}
-if ($page > $total_pages) {
-    $page = $total_pages;
-}
-
-$offset = ($page - 1) * $limit;
-
-    // 4. Fetch the paginated sales records
-    $query = "SELECT b.id, b.bill_number, b.customer_name, b.customer_phone, b.sale_date, b.subtotal, b.gst_amount, b.grand_total, b.payment_mode, u.username as creator_name,
-                     (SELECT COUNT(*) FROM sales_history WHERE bill_id = b.id) as items_count
-              FROM bills b
-              LEFT JOIN users u ON b.created_by = u.id
-              $where_sql
-              ORDER BY b.sale_date DESC, b.id DESC
-              LIMIT $limit OFFSET $offset";
-    $stmt = $db->prepare($query);
-    $stmt->execute($params);
-    $bills = $stmt->fetchAll();
-
+    $db = Database::getInstance()->getConnection();
+    
+    // Handle POST Actions
+    if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+        $action = $_POST['action'] ?? '';
+        $csrf_token = $_POST['csrf_token'] ?? '';
+        
+        if (!verifyCSRFToken($csrf_token)) {
+            $error = 'Invalid token verification. Request denied.';
+        } else {
+            // Action: Add Client
+            if ($action === 'add_client') {
+                $client_name = trim($_POST['client_name'] ?? '');
+                if (empty($client_name)) {
+                    $error = 'Client/Mall name cannot be empty.';
+                } else {
+                    $stmt = $db->prepare("INSERT INTO clients (name, status) VALUES (:name, 'Active')");
+                    $stmt->execute([':name' => $client_name]);
+                    $success = "Client '$client_name' added successfully.";
+                }
+            }
+            
+            // Action: Add Client User
+            elseif ($action === 'add_user') {
+                $client_id = (int) ($_POST['client_id'] ?? 0);
+                $username = trim($_POST['username'] ?? '');
+                $password = $_POST['password'] ?? '';
+                $role = $_POST['role'] ?? 'Admin';
+                
+                if (empty($username) || empty($password) || $client_id <= 0) {
+                    $error = 'All fields are required to create a user account.';
+                } else {
+                    // Check if username already exists for this client
+                    $stmt = $db->prepare("SELECT COUNT(*) FROM users WHERE client_id = :client_id AND username = :username");
+                    $stmt->execute([':client_id' => $client_id, ':username' => $username]);
+                    if ($stmt->fetchColumn() > 0) {
+                        $error = "Username '$username' is already registered for this business.";
+                    } else {
+                        $hash = password_hash($password, PASSWORD_BCRYPT);
+                        $stmt = $db->prepare("INSERT INTO users (client_id, username, password_hash, role, status) VALUES (:client_id, :username, :hash, :role, 'Active')");
+                        $stmt->execute([
+                            ':client_id' => $client_id,
+                            ':username' => $username,
+                            ':hash' => $hash,
+                            ':role' => $role
+                        ]);
+                        $success = "User account '$username' created successfully.";
+                    }
+                }
+            }
+            
+            // Action: Toggle Client Status
+            elseif ($action === 'toggle_status') {
+                $client_id = (int) ($_POST['client_id'] ?? 0);
+                $stmt = $db->prepare("SELECT status FROM clients WHERE id = :id");
+                $stmt->execute([':id' => $client_id]);
+                $current_status = $stmt->fetchColumn();
+                
+                if ($current_status) {
+                    $new_status = ($current_status === 'Active') ? 'Inactive' : 'Active';
+                    $stmt = $db->prepare("UPDATE clients SET status = :status WHERE id = :id");
+                    $stmt->execute([':status' => $new_status, ':id' => $client_id]);
+                    $success = "Client status updated to $new_status.";
+                }
+            }
+        }
+    }
+    
+    // Fetch all clients & their total user count
+    $clients = $db->query("
+        SELECT c.*, COUNT(u.id) as total_users 
+        FROM clients c 
+        LEFT JOIN users u ON c.id = u.client_id 
+        GROUP BY c.id 
+        ORDER BY c.created_at DESC
+    ")->fetchAll(PDO::FETCH_ASSOC);
+    
+    // Fetch users along with client names
+    $users = $db->query("
+        SELECT u.id, u.username, u.role, u.status, u.created_at, c.name as client_name 
+        FROM users u 
+        JOIN clients c ON u.client_id = c.id 
+        ORDER BY u.created_at DESC
+    ")->fetchAll(PDO::FETCH_ASSOC);
+    
 } catch (PDOException $e) {
-    logMessage('ERROR', "Database error compiling bills history: " . $e->getMessage());
-    $_SESSION['error_msg'] = 'Failed to compile billing history logs.';
-    $bills = [];
-    $total_bills_count = 0;
-    $total_subtotal = 0.00;
-    $total_gst = 0.00;
-    $total_revenue_generated = 0.00;
-    $total_pages = 0;
+    $error = "System Error: " . $e->getMessage();
 }
 ?>
 
-<div class="container-fluid mt-2 mb-5">
-    
-
-    <!-- Filters Panel -->
-    <div class="card glass-card p-4 mb-4">
-        <form method="GET" action="index.php" class="row g-3 align-items-end">
-            <div class="col-md-4">
-                <label for="search" class="form-label text-muted">Search Invoice / Customer</label>
-                <div class="input-group">
-                    <span class="input-group-text bg-transparent border-secondary text-muted"><i class="bi bi-search"></i></span>
-                    <input type="text" class="form-control glass-input" id="search" name="search" value="<?php echo sanitize($search); ?>" placeholder="Bill #, customer name or phone...">
-                </div>
-            </div>
-            
-            <div class="col-md-3">
-                <label for="start_date" class="form-label text-muted">Start Date</label>
-                <input type="date" class="form-control glass-input" id="start_date" name="start_date" value="<?php echo sanitize($start_date); ?>">
-            </div>
-            
-            <div class="col-md-3">
-                <label for="end_date" class="form-label text-muted">End Date</label>
-                <input type="date" class="form-control glass-input" id="end_date" name="end_date" value="<?php echo sanitize($end_date); ?>">
-            </div>
-            
-            <div class="col-md-2 d-flex gap-2">
-                <button type="submit" class="btn btn-primary w-100"><i class="bi bi-filter"></i> Filter</button>
-                <a href="index.php" class="btn btn-outline-light" title="Reset Filters"><i class="bi bi-arrow-counterclockwise"></i></a>
-            </div>
-        </form>
+<div class="container-fluid mt-2">
+    <div class="mb-4">
+        <h2 class="h3 text-white m-0">Platform Overview & Clients</h2>
+        <p class="text-muted">Manage the companies and accounts registered on SmartStock AI</p>
     </div>
 
-    <!-- Sales Table Card -->
-    <div class="card glass-card p-4">
-        <div class="d-flex justify-content-between align-items-center mb-4 pb-2 border-bottom border-secondary" style="border-color: var(--glass-border) !important;">
-            <h4 class="text-light mb-0"><i class="bi bi-journal-text text-primary me-2"></i>Sales History (Invoices & Billing)</h4>
-            <div class="d-flex gap-2">
-                <a href="add.php" class="btn btn-sm btn-primary btn-success" style="background: var(--success-color); border-color: var(--success-color); box-shadow: 0 4px 15px rgba(143, 151, 121, 0.25);">
-                    <i class="bi bi-plus-circle me-1"></i> New Billing
-                </a>
-                <a href="export.php?search=<?php echo urlencode($search); ?>&start_date=<?php echo urlencode($start_date); ?>&end_date=<?php echo urlencode($end_date); ?>" class="btn btn-sm btn-primary">
-                    <i class="bi bi-file-earmark-excel me-1"></i> Export CSV
-                </a>
+    <?php if (!empty($success)): ?>
+        <div class="alert alert-success alert-dismissible fade show mb-4 bg-success bg-opacity-10 border border-success text-success" role="alert">
+            <i class="bi bi-check-circle-fill me-2"></i> <?php echo sanitize($success); ?>
+            <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+        </div>
+    <?php endif; ?>
+
+    <?php if (!empty($error)): ?>
+        <div class="alert alert-danger alert-dismissible fade show mb-4 bg-danger bg-opacity-10 border border-danger text-danger" role="alert">
+            <i class="bi bi-exclamation-triangle-fill me-2"></i> <?php echo sanitize($error); ?>
+            <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+        </div>
+    <?php endif; ?>
+
+    <div class="row g-4 mb-4">
+        <!-- Add Client Card -->
+        <div class="col-md-6 col-lg-4">
+            <div class="card glass-card p-4">
+                <h5 class="text-white mb-3"><i class="bi bi-plus-square me-2 text-danger"></i>Add New Business/Mall</h5>
+                <form action="" method="POST">
+                    <input type="hidden" name="csrf_token" value="<?php echo generateCSRFToken(); ?>">
+                    <input type="hidden" name="action" value="add_client">
+                    
+                    <div class="mb-3">
+                        <label for="client_name" class="form-label text-white">Client / Mall Name</label>
+                        <input type="text" class="form-control glass-input" id="client_name" name="client_name" placeholder="e.g. Phoenix Mall" required>
+                    </div>
+                    <button type="submit" class="btn btn-glow w-100">Create Client</button>
+                </form>
             </div>
         </div>
-        
+
+        <!-- Add Client User Card -->
+        <div class="col-md-6 col-lg-8">
+            <div class="card glass-card p-4">
+                <h5 class="text-white mb-3"><i class="bi bi-person-plus me-2 text-danger"></i>Create Client Account (User)</h5>
+                <form action="" method="POST">
+                    <input type="hidden" name="csrf_token" value="<?php echo generateCSRFToken(); ?>">
+                    <input type="hidden" name="action" value="add_user">
+                    
+                    <div class="row g-3">
+                        <div class="col-md-6">
+                            <label for="client_id" class="form-label text-white">Select Business/Mall</label>
+                            <select class="form-select glass-select" id="client_id" name="client_id" required>
+                                <option value="" disabled selected>Choose client...</option>
+                                <?php foreach ($clients as $client): ?>
+                                    <option value="<?php echo $client['id']; ?>"><?php echo sanitize($client['name']); ?></option>
+                                <?php endforeach; ?>
+                            </select>
+                        </div>
+                        
+                        <div class="col-md-6">
+                            <label for="role" class="form-label text-white">Account Role</label>
+                            <select class="form-select glass-select" id="role" name="role" required>
+                                <option value="Admin">Admin (Full Client Control)</option>
+                                <option value="Manager">Manager</option>
+                                <option value="Staff">Staff</option>
+                            </select>
+                        </div>
+                        
+                        <div class="col-md-6">
+                            <label for="username" class="form-label text-white">Username</label>
+                            <input type="text" class="form-control glass-input" id="username" name="username" placeholder="e.g. phoenix_admin" required>
+                        </div>
+                        
+                        <div class="col-md-6">
+                            <label for="password" class="form-label text-white">Password</label>
+                            <input type="password" class="form-control glass-input" id="password" name="password" placeholder="Enter secure password" required>
+                        </div>
+                    </div>
+                    <button type="submit" class="btn btn-glow w-100 mt-4">Create User Account</button>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <!-- Clients Table -->
+    <div class="card glass-card p-4 mb-4">
+        <h5 class="text-white mb-3"><i class="bi bi-building-gear me-2 text-danger"></i>Registered Businesses</h5>
         <div class="table-responsive">
-            <table class="table glass-table align-middle" style="font-size: 0.92rem;">
+            <table class="table glass-table align-middle m-0" style="font-size: 0.9rem;">
                 <thead>
                     <tr>
-                        <th>Bill Date</th>
-                        <th>Bill Number</th>
-                        <th>Customer Details</th>
-                        <th class="text-center">Items</th>
-                        <th class="text-center">Payment Mode</th>
-                        <th class="text-end">Subtotal</th>
-                        <th class="text-end">GST Amount</th>
-                        <th class="text-end">Grand Total</th>
+                        <th>ID</th>
+                        <th>Business Name</th>
+                        <th>Status</th>
+                        <th>Registered Accounts</th>
+                        <th>Added Date</th>
                         <th class="text-end">Actions</th>
                     </tr>
                 </thead>
                 <tbody>
-                    <?php if (empty($bills)): ?>
+                    <?php if (empty($clients)): ?>
                         <tr>
-                            <td colspan="9" class="text-center text-muted py-4">No billing records found.</td>
+                            <td colspan="6" class="text-center py-3 text-muted">No business clients registered yet.</td>
                         </tr>
                     <?php else: ?>
-                        <?php foreach ($bills as $row): ?>
+                        <?php foreach ($clients as $client): ?>
                             <tr>
-                                <td class="text-muted" style="font-size: 0.85rem;"><?php echo date('Y-m-d', strtotime($row['sale_date'])); ?></td>
-                                <td class="font-monospace text-info fw-semibold"><?php echo sanitize($row['bill_number']); ?></td>
-                                <td class="text-light">
-                                    <div class="fw-semibold"><?php echo sanitize($row['customer_name']); ?></div>
-                                    <?php if (!empty($row['customer_phone'])): ?>
-                                        <div class="text-muted" style="font-size: 0.8rem;"><i class="bi bi-telephone me-1"></i><?php echo sanitize($row['customer_phone']); ?></div>
-                                    <?php endif; ?>
+                                <td class="text-white"><?php echo $client['id']; ?></td>
+                                <td class="fw-semibold text-white"><?php echo sanitize($client['name']); ?></td>
+                                <td>
+                                    <span class="badge <?php echo $client['status'] === 'Active' ? 'bg-success' : 'bg-secondary'; ?>">
+                                        <?php echo $client['status']; ?>
+                                    </span>
                                 </td>
-                                <td class="text-center text-light"><?php echo $row['items_count']; ?></td>
-                                <td class="text-center">
-                                    <span class="badge bg-secondary text-dark" style="font-weight: 500; font-size: 0.8rem; background-color: #89CFF0 !important;"><?php echo sanitize($row['payment_mode']); ?></span>
-                                </td>
-                                <td class="text-end text-light">₹<?php echo number_format($row['subtotal'], 2); ?></td>
-                                <td class="text-end text-warning">₹<?php echo number_format($row['gst_amount'], 2); ?></td>
-                                <td class="text-end text-success fw-semibold">₹<?php echo number_format($row['grand_total'], 2); ?></td>
+                                <td><span class="badge bg-dark bg-opacity-25 text-white border border-secondary"><?php echo $client['total_users']; ?> Users</span></td>
+                                <td><?php echo date('Y-m-d H:i', strtotime($client['created_at'])); ?></td>
                                 <td class="text-end">
-                                    <div class="btn-group" role="group">
-                                        <button type="button" class="btn btn-sm btn-outline-info me-2 btn-view-invoice" data-id="<?php echo $row['id']; ?>" title="View Invoice">
-                                            <i class="bi bi-file-earmark-text"></i> View
+                                    <form action="" method="POST" class="d-inline">
+                                        <input type="hidden" name="csrf_token" value="<?php echo generateCSRFToken(); ?>">
+                                        <input type="hidden" name="action" value="toggle_status">
+                                        <input type="hidden" name="client_id" value="<?php echo $client['id']; ?>">
+                                        <button type="submit" class="btn btn-sm <?php echo $client['status'] === 'Active' ? 'btn-outline-warning' : 'btn-outline-success'; ?>">
+                                            <i class="bi <?php echo $client['status'] === 'Active' ? 'bi-lock' : 'bi-unlock'; ?> me-1"></i>
+                                            <?php echo $client['status'] === 'Active' ? 'Deactivate' : 'Activate'; ?>
                                         </button>
-                                        <form action="delete.php" method="POST" class="d-inline" onsubmit="return confirm('Are you sure you want to delete this invoice? Associated stock levels will be reverted.');">
-                                            <input type="hidden" name="csrf_token" value="<?php echo generateCSRFToken(); ?>">
-                                            <input type="hidden" name="id" value="<?php echo $row['id']; ?>">
-                                            <button type="submit" class="btn btn-sm btn-outline-danger" title="Delete"><i class="bi bi-trash"></i></button>
-                                        </form>
-                                    </div>
+                                    </form>
                                 </td>
                             </tr>
                         <?php endforeach; ?>
@@ -203,225 +228,54 @@ $offset = ($page - 1) * $limit;
                 </tbody>
             </table>
         </div>
-        
-        <!-- Pagination controls -->
-        <?php if ($total_pages > 1): ?>
-            <nav class="d-flex justify-content-center mt-3">
-                <ul class="pagination pagination-sm">
-                    <li class="page-item <?php echo $page <= 1 ? 'disabled' : ''; ?>">
-                        <a class="page-link bg-dark border-secondary text-light" href="?page=<?php echo $page - 1; ?>&search=<?php echo urlencode($search); ?>&start_date=<?php echo urlencode($start_date); ?>&end_date=<?php echo urlencode($end_date); ?>">Previous</a>
-                    </li>
-                    <?php 
-                    $range = 2;
-                    $initial_num = $page - $range;
-                    $condition_limit_num = ($page + $range) + 1;
-
-                    for ($i = 1; $i <= $total_pages; $i++): 
-                        if ($i >= $initial_num && $i < $condition_limit_num): ?>
-                            <li class="page-item <?php echo $page == $i ? 'active' : ''; ?>">
-                                <a class="page-link <?php echo $page == $i ? 'bg-primary border-primary' : 'bg-dark border-secondary text-light'; ?>" href="?page=<?php echo $i; ?>&search=<?php echo urlencode($search); ?>&start_date=<?php echo urlencode($start_date); ?>&end_date=<?php echo urlencode($end_date); ?>"><?php echo $i; ?></a>
-                            </li>
-                        <?php endif;
-                    endfor; ?>
-                    <li class="page-item <?php echo $page >= $total_pages ? 'disabled' : ''; ?>">
-                        <a class="page-link bg-dark border-secondary text-light" href="?page=<?php echo $page + 1; ?>&search=<?php echo urlencode($search); ?>&start_date=<?php echo urlencode($start_date); ?>&end_date=<?php echo urlencode($end_date); ?>">Next</a>
-                    </li>
-                </ul>
-            </nav>
-        <?php endif; ?>
     </div>
-</div>
 
-<!-- Invoice Preview Modal -->
-<div class="modal fade" id="invoiceModal" tabindex="-1" aria-labelledby="invoiceModalLabel" aria-hidden="true">
-    <div class="modal-dialog modal-lg modal-dialog-centered">
-        <div class="modal-content glass-card" style="background-color: var(--sidebar-color); border: 1px solid var(--glass-border);">
-            <div class="modal-header border-secondary">
-                <h5 class="modal-title text-light" id="invoiceModalLabel"><i class="bi bi-receipt text-success me-2"></i>Invoice Details</h5>
-                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
-            </div>
-            <div class="modal-body p-4" id="invoice-print-area">
-                <!-- Receipt details parsed and rendered dynamically by JS -->
-                <div class="d-flex justify-content-between align-items-start mb-4">
-                    <div>
-                        <h4 class="text-light mb-1 fw-bold"><?php echo APP_NAME; ?></h4>
-                        <p class="text-muted small mb-0">Intelligent Inventory & Retail Billing System</p>
-                    </div>
-                    <div class="text-end">
-                        <h5 class="text-info font-monospace mb-1 fw-bold" id="receipt-bill-number">BILL-XXXX</h5>
-                        <p class="text-muted small mb-0" id="receipt-bill-date">Date: 2026-08-17</p>
-                    </div>
-                </div>
-
-                <hr class="border-secondary my-3">
-
-                <div class="row mb-4">
-                    <div class="col-sm-6">
-                        <h6 class="text-muted mb-2">Billed To:</h6>
-                        <h6 class="text-light mb-1" id="receipt-customer-name">Customer Name</h6>
-                        <p class="text-muted small mb-0" id="receipt-customer-phone">Phone: -</p>
-                    </div>
-                    <div class="col-sm-6 text-sm-end mt-3 mt-sm-0">
-                        <h6 class="text-muted mb-2">Payment Details:</h6>
-                        <p class="text-light mb-1">Method: <strong class="text-info" id="receipt-payment-mode">Cash</strong></p>
-                        <p class="text-muted small mb-0">Issued By: <span id="receipt-creator">Admin</span></p>
-                    </div>
-                </div>
-
-                <div class="table-responsive">
-                    <table class="table table-bordered text-light border-secondary">
-                        <thead class="bg-dark text-muted">
+    <!-- Users Table -->
+    <div class="card glass-card p-4">
+        <h5 class="text-white mb-3"><i class="bi bi-people me-2 text-danger"></i>User Accounts (Malls & Businesses)</h5>
+        <div class="table-responsive">
+            <table class="table glass-table align-middle m-0" style="font-size: 0.9rem;">
+                <thead>
+                    <tr>
+                        <th>Username</th>
+                        <th>Business / Mall</th>
+                        <th>Role</th>
+                        <th>Status</th>
+                        <th>Created Date</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <?php if (empty($users)): ?>
+                        <tr>
+                            <td colspan="5" class="text-center py-3 text-muted">No client accounts created yet.</td>
+                        </tr>
+                    <?php else: ?>
+                        <?php foreach ($users as $user): ?>
                             <tr>
-                                <th>Product / SKU</th>
-                                <th class="text-center" style="width: 10%;">Qty</th>
-                                <th class="text-end" style="width: 15%;">Unit Price</th>
-                                <th class="text-center" style="width: 10%;">GST %</th>
-                                <th class="text-end" style="width: 15%;">GST Amt</th>
-                                <th class="text-end" style="width: 20%;">Total (₹)</th>
+                                <td class="fw-semibold text-white"><?php echo sanitize($user['username']); ?></td>
+                                <td class="text-white"><?php echo sanitize($user['client_name']); ?></td>
+                                <td>
+                                    <?php if ($user['role'] === 'Admin'): ?>
+                                        <span class="badge bg-danger bg-opacity-75">Admin</span>
+                                    <?php elseif ($user['role'] === 'Manager'): ?>
+                                        <span class="badge bg-warning bg-opacity-75 text-dark">Manager</span>
+                                    <?php else: ?>
+                                        <span class="badge bg-info bg-opacity-75 text-dark">Staff</span>
+                                    <?php endif; ?>
+                                </td>
+                                <td>
+                                    <span class="badge <?php echo $user['status'] === 'Active' ? 'bg-success' : 'bg-secondary'; ?>">
+                                        <?php echo $user['status']; ?>
+                                    </span>
+                                </td>
+                                <td><?php echo date('Y-m-d', strtotime($user['created_at'])); ?></td>
                             </tr>
-                        </thead>
-                        <tbody id="receipt-items-container">
-                            <!-- Populated dynamically -->
-                        </tbody>
-                    </table>
-                </div>
-
-                <!-- Grand Totals breakdown -->
-                <div class="row justify-content-end mt-4">
-                    <div class="col-md-6">
-                        <div class="p-3 rounded" style="background: rgba(0, 0, 0, 0.2);">
-                            <div class="d-flex justify-content-between mb-2">
-                                <span class="text-muted">Subtotal (Before Tax):</span>
-                                <span class="text-light" id="receipt-subtotal">₹0.00</span>
-                            </div>
-                            <div class="d-flex justify-content-between mb-2">
-                                <span class="text-muted">CGST (Half-GST):</span>
-                                <span class="text-muted" id="receipt-cgst">₹0.00</span>
-                            </div>
-                            <div class="d-flex justify-content-between mb-2">
-                                <span class="text-muted">SGST (Half-GST):</span>
-                                <span class="text-muted" id="receipt-sgst">₹0.00</span>
-                            </div>
-                            <div class="d-flex justify-content-between mb-2 border-bottom border-secondary pb-2">
-                                <span class="text-muted">Total GST Tax:</span>
-                                <span class="text-warning" id="receipt-total-gst">₹0.00</span>
-                            </div>
-                            <div class="d-flex justify-content-between align-items-center pt-2">
-                                <strong class="text-light">Grand Total:</strong>
-                                <strong class="text-success h5 mb-0" id="receipt-grand-total">₹0.00</strong>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            </div>
-            <div class="modal-footer border-secondary">
-                <button type="button" class="btn btn-outline-light" data-bs-dismiss="modal">Close</button>
-                <button type="button" class="btn btn-primary btn-primary" onclick="printInvoice()"><i class="bi bi-printer me-1"></i> Print Receipt</button>
-            </div>
+                        <?php endforeach; ?>
+                    <?php endif; ?>
+                </tbody>
+            </table>
         </div>
     </div>
 </div>
 
-<style>
-/* Print Styles */
-@media print {
-    body * {
-        visibility: hidden;
-    }
-    #invoice-print-area, #invoice-print-area * {
-        visibility: visible;
-    }
-    #invoice-print-area {
-        position: absolute;
-        left: 0;
-        top: 0;
-        width: 100%;
-        color: #000 !important;
-        background: #fff !important;
-    }
-    .modal-content {
-        background: #fff !important;
-        border: none !important;
-        box-shadow: none !important;
-    }
-    .text-light, .text-info, .text-warning, .text-success, .text-muted, h4, h5, h6, strong, span, td, th {
-        color: #000 !important;
-    }
-    hr {
-        border-color: #000 !important;
-    }
-    table, th, td {
-        border-color: #000 !important;
-    }
-}
-</style>
-
-<script>
-function printInvoice() {
-    window.print();
-}
-
-document.addEventListener('DOMContentLoaded', function() {
-    const invoiceModal = new bootstrap.Modal(document.getElementById('invoiceModal'));
-    
-    document.querySelectorAll('.btn-view-invoice').forEach(btn => {
-        btn.addEventListener('click', function() {
-            const billId = this.getAttribute('data-id');
-            
-            // Fetch via AJAX
-            fetch(`get_bill.php?id=${billId}`)
-                .then(res => res.json())
-                .then(data => {
-                    if (data.status === 'success') {
-                        const bill = data.bill;
-                        const items = data.items;
-                        
-                        document.getElementById('receipt-bill-number').textContent = bill.bill_number;
-                        document.getElementById('receipt-bill-date').textContent = 'Date: ' + bill.sale_date;
-                        document.getElementById('receipt-customer-name').textContent = bill.customer_name || 'Walk-in Customer';
-                        document.getElementById('receipt-customer-phone').textContent = 'Phone: ' + (bill.customer_phone || '-');
-                        document.getElementById('receipt-payment-mode').textContent = bill.payment_mode;
-                        document.getElementById('receipt-creator').textContent = bill.creator_name || 'System';
-                        
-                        document.getElementById('receipt-subtotal').textContent = '₹' + parseFloat(bill.subtotal).toFixed(2);
-                        document.getElementById('receipt-total-gst').textContent = '₹' + parseFloat(bill.gst_amount).toFixed(2);
-                        document.getElementById('receipt-cgst').textContent = '₹' + (parseFloat(bill.gst_amount) / 2.0).toFixed(2);
-                        document.getElementById('receipt-sgst').textContent = '₹' + (parseFloat(bill.gst_amount) / 2.0).toFixed(2);
-                        document.getElementById('receipt-grand-total').textContent = '₹' + parseFloat(bill.grand_total).toFixed(2);
-                        
-                        // Populate items
-                        const container = document.getElementById('receipt-items-container');
-                        container.innerHTML = '';
-                        
-                        items.forEach(item => {
-                            const tr = document.createElement('tr');
-                            const unitSub = item.quantity * item.unit_price;
-                            tr.innerHTML = `
-                                <td>
-                                    <div class="fw-semibold">${item.product_name}</div>
-                                    <span class="text-muted small font-monospace">${item.sku}</span>
-                                </td>
-                                <td class="text-center font-monospace">${item.quantity}</td>
-                                <td class="text-end font-monospace">₹${parseFloat(item.unit_price).toFixed(2)}</td>
-                                <td class="text-center font-monospace">${parseFloat(item.gst_rate).toFixed(0)}%</td>
-                                <td class="text-end font-monospace">₹${parseFloat(item.gst_amount).toFixed(2)}</td>
-                                <td class="text-end font-monospace fw-semibold">₹${parseFloat(item.total_price).toFixed(2)}</td>
-                            `;
-                            container.appendChild(tr);
-                        });
-                        
-                        invoiceModal.show();
-                    } else {
-                        alert('Error loading invoice: ' + data.message);
-                    }
-                })
-                .catch(err => {
-                    console.error(err);
-                    alert('An error occurred while fetching invoice details.');
-                });
-        });
-    });
-});
-</script>
-
-<?php require_once dirname(__DIR__) . '/includes/footer.php'; ?>
+<?php require_once dirname(__DIR__) . '/super-admin/includes/footer.php'; ?>

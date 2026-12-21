@@ -22,7 +22,6 @@ if (count(get_included_files()) === 1) {
                     sidebar.classList.toggle("show");
                 });
                 
-                // Close sidebar on click outside on mobile
                 document.addEventListener("click", function(e) {
                     if (window.innerWidth <= 992 && sidebar.classList.contains("show")) {
                         if (!sidebar.contains(e.target) && e.target !== toggleBtn) {
