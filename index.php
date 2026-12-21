@@ -1,188 +1,248 @@
 <?php
-$page_title = 'Admin Dashboard';
+$page_title = 'Product Management';
 require_once dirname(__DIR__) . '/config/config.php';
 require_once dirname(__DIR__) . '/config/db.php';
 require_once dirname(__DIR__) . '/includes/header.php';
 
-// Access control: strictly require Admin role
-requireRoles(['Superadmin']);
+// Pagination settings
+$limit = 10;
+$page = isset($_GET['page']) ? intval($_GET['page']) : 1;
+if ($page < 1) $page = 1;
+$offset = ($page - 1) * $limit;
+
+// Filters
+$search = trim($_GET['search'] ?? '');
+$category_filter = isset($_GET['category']) ? intval($_GET['category']) : 0;
+$sort_by = $_GET['sort_by'] ?? 'name';
+$sort_order = $_GET['sort_order'] ?? 'ASC';
+
+// Pagination defaults
+$limit = isset($_GET['limit']) ? max(1, intval($_GET['limit'])) : 10;
+$page = isset($_GET['page']) ? max(1, intval($_GET['page'])) : 1;
+$offset = ($page - 1) * $limit;
+
+// Allowed sorting keys
+$allowed_sort = [
+    'name'       => 'p.name', 
+    'sku'        => 'p.sku', 
+    'unit_price' => 'p.unit_price', 
+    'quantity'   => 'p.quantity'
+];
+$sort_column = $allowed_sort[$sort_by] ?? 'p.name';
+$sort_dir = strtoupper($sort_order) === 'DESC' ? 'DESC' : 'ASC';
+
 try {
     $db = Database::getInstance()->getConnection();
     
-    // 1. Fetch User Statistics (the accounts/clients using the site)
-    $total_users = (int) $db->query("SELECT COUNT(*) FROM users")->fetchColumn();
-    $active_users = (int) $db->query("SELECT COUNT(*) FROM users WHERE status = 'Active'")->fetchColumn();
-    $inactive_users = (int) $db->query("SELECT COUNT(*) FROM users WHERE status = 'Inactive'")->fetchColumn();
+    $conditions = [];
+    $params = [];
     
-    // Existing role breakdown
-$role_counts = $db->query("SELECT role, COUNT(*) as count FROM users GROUP BY role")->fetchAll(PDO::FETCH_KEY_PAIR);
-$admins_count = $role_counts['Admin'] ?? 0;
-$managers_count = $role_counts['Manager'] ?? 0;
-$staff_count = $role_counts['Staff'] ?? 0;
-// ADD THIS LINE:
-$superadmins_count = $role_counts['Superadmin'] ?? 0;
-$admins_count = ($role_counts['Admin'] ?? 0) + $superadmins_count;
+    // Fix: Use separate named parameters (:search1 and :search2)
+    if (!empty($search)) {
+        $conditions[] = "(p.name LIKE :search1 OR p.sku LIKE :search2)";
+        $searchTerm = '%' . $search . '%';
+        $params[':search1'] = $searchTerm;
+        $params[':search2'] = $searchTerm;
+    }
     
-    // 2. Fetch Form Submissions Statistics
-    $total_contacts = (int) $db->query("SELECT COUNT(*) FROM contact_submissions")->fetchColumn();
-    $total_feedbacks = (int) $db->query("SELECT COUNT(*) FROM feedback_submissions")->fetchColumn();
-    $avg_rating = $db->query("SELECT AVG(rating) FROM feedback_submissions")->fetchColumn() ?: 0.0;
+    if ($category_filter > 0) {
+        $conditions[] = "p.category_id = :category_id";
+        $params[':category_id'] = $category_filter;
+    }
     
-    // 3. Fetch Recent Registered Users
-    $recent_users = $db->query("SELECT id, username, role, status, created_at FROM users ORDER BY created_at DESC LIMIT 5")->fetchAll(PDO::FETCH_ASSOC);
+    $where_clause = "";
+    if (!empty($conditions)) {
+        $where_clause = " WHERE " . implode(" AND ", $conditions);
+    }
+
+    // 1. Total count query for pagination
+    $count_query = "SELECT COUNT(*) FROM products p" . $where_clause;
+    $count_stmt = $db->prepare($count_query);
+    $count_stmt->execute($params);
+    $total_rows = (int) $count_stmt->fetchColumn();
+    $total_pages = $total_rows > 0 ? ceil($total_rows / $limit) : 1;
     
-} catch (PDOException $e) {
-    error_log("Database Error in Admin Index: " . $e->getMessage());
-    $total_users = $active_users = $inactive_users = 0;
-    $admins_count = $managers_count = $staff_count = $superadmins_count = 0;
-    $total_contacts = $total_feedbacks = 0;
-    $avg_rating = 0.0;
-    $recent_users = [];
+    // 2. Main product query
+    $query = "SELECT p.*, c.name as category_name, s.name as supplier_name 
+              FROM products p
+              LEFT JOIN categories c ON p.category_id = c.id
+              LEFT JOIN suppliers s ON p.supplier_id = s.id" 
+              . $where_clause . 
+              " ORDER BY $sort_column $sort_dir LIMIT :limit OFFSET :offset";
+              
+    $stmt = $db->prepare($query);
+
+    // Bind search and filter parameters
+    foreach ($params as $key => $val) {
+        $stmt->bindValue($key, $val, PDO::PARAM_STR);
+    }
+    
+    // Bind integer pagination variables safely
+    $stmt->bindValue(':limit', $limit, PDO::PARAM_INT);
+    $stmt->bindValue(':offset', $offset, PDO::PARAM_INT);
+    
+    $stmt->execute();
+    $products = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    
+    // Fetch categories for dropdown
+    $categories = $db->query("SELECT id, name FROM categories ORDER BY name ASC")->fetchAll(PDO::FETCH_ASSOC);
+
+} 
+catch (PDOException $e) {
+    // Log error and handle gracefully
+    error_log("Database Error: " . $e->getMessage());
+    $products = [];
+    $categories = [];
+    $total_rows = 0;
+    $total_pages = 1;
 }
+$can_edit = isManager();
 ?>
 
-    <!-- Quick Stats Row -->
-    <div class="row g-3 mb-4">
-        <!-- Total Users (Clients) -->
-        <div class="col-md-6 col-xl-3">
-            <div class="card glass-card h-100 p-3 d-flex flex-row align-items-center gap-3">
-                <div class="stat-icon text-primary"><i class="bi bi-people-fill"></i></div>
-                <div>
-                    <div class="text-muted" style="font-size: 0.85rem;">Total Users (Clients)</div>
-                    <div class="stat-value text-white"><?php echo $total_users; ?></div>
-                    <small class="text-success"><?php echo $active_users; ?> Active</small>
+<div class="container-fluid mt-2">
+    <!-- Search and Filters Panel -->
+    <div class="card glass-card p-4 mb-4">
+        <form method="GET" action="index.php" class="row g-3 align-items-end">
+            <div class="col-md-4">
+                <label for="search" class="form-label text-muted">Search SKU or Product Name</label>
+                <div class="input-group">
+                    <span class="input-group-text bg-transparent border-secondary text-muted"><i class="bi bi-search"></i></span>
+                    <input type="text" class="form-control glass-input" id="search" name="search" value="<?php echo sanitize($search); ?>" placeholder="Type keyword...">
                 </div>
             </div>
-        </div>
-
-        <!-- Role: Admins -->
-        <div class="col-md-6 col-xl-3">
-            <div class="card glass-card h-100 p-3 d-flex flex-row align-items-center gap-3">
-                <div class="stat-icon text-danger"><i class="bi bi-shield-lock-fill"></i></div>
-                <div>
-                    <div class="text-muted" style="font-size: 0.85rem;">Admins (Super Users)</div>
-                    <div class="stat-value text-white"><?php echo $admins_count; ?></div>
-                    <small class="text-muted"><?php echo ($role_counts['Admin'] ?? 0); ?> Admin / <?php echo $superadmins_count; ?> Super</small>
+            
+            <div class="col-md-3">
+                <label for="category" class="form-label text-muted">Filter by Category</label>
+                <select class="form-select glass-select" id="category" name="category">
+                    <option value="0">All Categories</option>
+                    <?php foreach ($categories as $cat): ?>
+                        <option value="<?php echo $cat['id']; ?>" <?php echo $category_filter == $cat['id'] ? 'selected' : ''; ?>>
+                            <?php echo sanitize($cat['name']); ?>
+                        </option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+            
+            <div class="col-md-3">
+                <label for="sort_by" class="form-label text-muted">Sort By</label>
+                <div class="d-flex gap-2">
+                    <select class="form-select glass-select" id="sort_by" name="sort_by">
+                        <option value="name" <?php echo $sort_by === 'name' ? 'selected' : ''; ?>>Name</option>
+                        <option value="sku" <?php echo $sort_by === 'sku' ? 'selected' : ''; ?>>SKU</option>
+                        <option value="unit_price" <?php echo $sort_by === 'unit_price' ? 'selected' : ''; ?>>Price</option>
+                        <option value="quantity" <?php echo $sort_by === 'quantity' ? 'selected' : ''; ?>>Stock Level</option>
+                    </select>
+                    <select class="form-select glass-select" name="sort_order" style="max-width: 90px;">
+                        <option value="ASC" <?php echo $sort_order === 'ASC' ? 'selected' : ''; ?>>Asc</option>
+                        <option value="DESC" <?php echo $sort_order === 'DESC' ? 'selected' : ''; ?>>Desc</option>
+                    </select>
                 </div>
             </div>
-        </div>
-
-       <!-- Role: Managers & Staff -->
-       <div class="col-md-6 col-xl-3">
-           <div class="card glass-card h-100 p-3 d-flex flex-row align-items-center gap-3">
-               <div class="stat-icon text-warning"><i class="bi bi-person-workspace"></i></div>
-               <div>
-                   <div class="text-muted" style="font-size: 0.85rem;">Managers & Staff</div>
-                   <div class="stat-value text-white"><?php echo ($managers_count + $staff_count); ?></div>
-                   <small class="text-muted"><?php echo $managers_count; ?> Mgr / <?php echo $staff_count; ?> Staff</small>
-               </div>
-           </div>
-       </div>
-
-        <!-- Overall Feedback Rating -->
-        <div class="col-md-6 col-xl-3">
-            <div class="card glass-card h-100 p-3 d-flex flex-row align-items-center gap-3">
-                <div class="stat-icon text-info"><i class="bi bi-star-fill text-warning"></i></div>
-                <div>
-                    <div class="text-muted" style="font-size: 0.85rem;">Feedback Rating</div>
-                    <div class="stat-value text-white"><?php echo number_format($avg_rating, 1); ?> / 5.0</div>
-                    <small class="text-muted"><?php echo $total_feedbacks; ?> Submissions</small>
-                </div>
+            
+            <div class="col-md-2 d-flex gap-2">
+                <button type="submit" class="btn btn-primary w-100"><i class="bi bi-filter"></i> Apply</button>
+                <a href="index.php" class="btn btn-outline-light" title="Reset Filters"><i class="bi bi-arrow-counterclockwise"></i></a>
             </div>
-        </div>
+        </form>
     </div>
 
-    <!-- Main Content Section split -->
-    <div class="row g-4 mb-4">
-        <!-- Recent Users (Clients) using the site -->
-        <div class="col-lg-7">
-            <div class="card glass-card p-4 h-100">
-                <div class="d-flex justify-content-between align-items-center mb-3">
-                    <h5 class="text-white m-0"><i class="bi bi-person-lines-fill me-2 text-primary"></i>Who Uses the Site (Recent Accounts)</h5>
-                    <a href="users.php" class="btn btn-sm btn-primary">Manage All</a>
-
-                </div>
-                
-                <div class="table-responsive">
-                    <table class="table glass-table align-middle m-0" style="font-size: 0.9rem;">
-                        <thead>
+    <!-- Products List Card -->
+    <div class="card glass-card p-4">
+        <div class="d-flex justify-content-between align-items-center mb-3">
+            <h4 class="text-light mb-0"><i class="bi bi-box-seam-fill text-primary me-2"></i>Product Catalog</h4>
+            <?php if ($can_edit): ?>
+                <a href="add.php" class="btn btn-primary btn-sm"><i class="bi bi-plus-lg me-1"></i> Add Product</a>
+            <?php endif; ?>
+        </div>
+        
+        <div class="table-responsive">
+            <table class="table glass-table align-middle">
+                <thead>
+                    <tr>
+                        <th>SKU</th>
+                        <th>Product Name</th>
+                        <th>Category</th>
+                        <th>Supplier</th>
+                        <th class="text-end">Unit Price</th>
+                        <th class="text-center">Stock Quantity</th>
+                        <th class="text-center">Status</th>
+                        <th class="text-end">Actions</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <?php if (empty($products)): ?>
+                        <tr>
+                            <td colspan="8" class="text-center text-muted py-4">No products found matching the criteria.</td>
+                        </tr>
+                    <?php else: ?>
+                        <?php foreach ($products as $prod): ?>
+                            <?php 
+                            $is_low = $prod['quantity'] <= $prod['min_stock_level']; 
+                            $is_out = $prod['quantity'] == 0;
+                            ?>
                             <tr>
-                                <th>Username</th>
-                                <th>Role</th>
-                                <th>Status</th>
-                                <th>Registered Date</th>
+                                <td class="font-monospace text-info"><?php echo sanitize($prod['sku']); ?></td>
+                                <td class="fw-semibold text-light"><?php echo sanitize($prod['name']); ?></td>
+                                <td><span class="badge bg-secondary"><?php echo sanitize($prod['category_name']); ?></span></td>
+                                <td class="text-muted"><?php echo sanitize($prod['supplier_name']); ?></td>
+                                <td class="text-end fw-medium text-light">₹<?php echo number_format($prod['unit_price'], 2); ?></td>
+                                <td class="text-center">
+                                    <span class="fw-bold <?php echo $is_out ? 'text-danger' : ($is_low ? 'text-warning' : 'text-success'); ?>">
+                                        <?php echo $prod['quantity']; ?>
+                                    </span>
+                                    <small class="text-muted d-block" style="font-size: 0.75rem;">Min: <?php echo $prod['min_stock_level']; ?></small>
+                                </td>
+                                <td class="text-center">
+                                    <?php if ($is_out): ?>
+                                        <span class="badge alert-glass-danger"><i class="bi bi-x-circle me-1"></i> Out of Stock</span>
+                                    <?php elseif ($is_low): ?>
+                                        <span class="badge alert-glass-warning"><i class="bi bi-exclamation-triangle me-1"></i> Low Stock</span>
+                                    <?php else: ?>
+                                        <span class="badge alert-glass-success"><i class="bi bi-check-circle me-1"></i> In Stock</span>
+                                    <?php endif; ?>
+                                </td>
+                                <td class="text-end">
+                                    <div class="btn-group" role="group">
+                                        <a href="details.php?id=<?php echo $prod['id']; ?>" class="btn btn-sm btn-outline-light me-2" title="View Details">
+                                            <i class="bi bi-eye"></i>
+                                        </a>
+                                        <?php if ($can_edit): ?>
+                                            <a href="edit.php?id=<?php echo $prod['id']; ?>" class="btn btn-sm btn-outline-info me-2" title="Edit">
+                                                <i class="bi bi-pencil"></i>
+                                            </a>
+                                            <form action="delete.php" method="POST" class="d-inline" onsubmit="return confirm('Are you sure you want to delete this product? All historical logs will be deleted!');">
+                                                <input type="hidden" name="csrf_token" value="<?php echo generateCSRFToken(); ?>">
+                                                <input type="hidden" name="id" value="<?php echo $prod['id']; ?>">
+                                                <button type="submit" class="btn btn-sm btn-outline-danger" title="Delete"><i class="bi bi-trash"></i></button>
+                                            </form>
+                                        <?php endif; ?>
+                                    </div>
+                                </td>
                             </tr>
-                        </thead>
-                        <tbody>
-                            <?php if (empty($recent_users)): ?>
-                                <tr>
-                                    <td colspan="4" class="text-center py-3 text-muted">No users registered.</td>
-                                </tr>
-                            <?php else: ?>
-                                <?php foreach ($recent_users as $r_user): ?>
-                                    <tr>
-                                        <td class="fw-semibold text-white"><?php echo sanitize($r_user['username']); ?></td>
-                                       <td>
-    <?php if ($r_user['role'] === 'Admin'): ?>
-        <span class="badge bg-danger bg-opacity-75">Admin</span>
-    <?php elseif ($r_user['role'] === 'Manager'): ?>
-        <span class="badge bg-warning bg-opacity-75 text-dark">Manager</span>
-    <?php elseif ($r_user['role'] === 'Superadmin'): ?>
-        <span class="badge bg-primary bg-opacity-75">Superadmin</span>
-    <?php else: ?>
-        <span class="badge bg-info bg-opacity-75 text-dark">Staff</span>
-    <?php endif; ?>
-</td>
-                                        <td>
-                                            <span class="badge <?php echo $r_user['status'] === 'Active' ? 'bg-success' : 'bg-secondary'; ?>">
-                                                <?php echo $r_user['status']; ?>
-                                            </span>
-                                        </td>
-                                        <td><?php echo date('Y-m-d', strtotime($r_user['created_at'])); ?></td>
-                                    </tr>
-                                <?php endforeach; ?>
-                            <?php endif; ?>
-                        </tbody>
-                    </table>
-                </div>
-            </div>
+                        <?php endforeach; ?>
+                    <?php endif; ?>
+                </tbody>
+            </table>
         </div>
-
-        <!-- Shortcuts and Homepage Forms Summary -->
-<div class="col-lg-5">
-    <div class="card glass-card p-4 h-100 d-flex flex-column justify-content-between">
-        <div>
-            <h5 class="text-white mb-3">
-                <i class="bi bi-envelope-check-fill me-2 text-primary"></i>
-                Inquiries & Submissions
-            </h5>
-            
-            <div class="p-3 mb-3 rounded bg-dark bg-opacity-20 border border-secondary"
-                 style="border-color: rgba(255,255,255,0.05) !important;">s
-                        <div class="d-flex justify-content-between align-items-center mb-2">
-                            <span class="text-muted small"><i class="bi bi-envelope-fill me-1"></i> Contact Messages</span>
-                            <span class="badge bg-info text-dark"><?php echo $total_contacts; ?> total</span>
-                        </div>
-                        <a href="contacts.php" class="btn btn-sm btn-outline-info w-100" style="font-size: 0.85rem;">View Contact Submissions</a>
-                    </div>
-
-                    <div class="p-3 rounded bg-dark bg-opacity-20 border border-secondary" style="border-color: rgba(255,255,255,0.05) !important;">
-                        <div class="d-flex justify-content-between align-items-center mb-2">
-                            <span class="text-muted small"><i class="bi bi-chat-square-heart-fill me-1 text-warning"></i> Customer Feedback</span>
-                            <span class="badge bg-warning text-dark"><?php echo $total_feedbacks; ?> total</span>
-                        </div>
-                        <a href="feedbacks.php" class="btn btn-sm btn-outline-warning w-100" style="font-size: 0.85rem;">View Feedback Analytics</a>
-                    </div>
-                </div>
-
-                <div class="mt-4 pt-3 border-top border-secondary" style="border-color: rgba(255,255,255,0.05) !important;">
-                    <h6 class="text-white mb-2">Quick Admin Actions</h6>
-                    <div class="d-grid gap-2">
-                        <a href="add_user.php" class="btn btn-primary btn-sm"><i class="bi bi-person-plus-fill me-2"></i>Create New User Account</a>
-                    </div>
-                </div>
-            </div>
-        </div>
+        
+        <!-- Pagination controls -->
+        <?php if ($total_pages > 1): ?>
+            <nav class="d-flex justify-content-center mt-3">
+                <ul class="pagination pagination-sm">
+                    <li class="page-item <?php echo $page <= 1 ? 'disabled' : ''; ?>">
+                        <a class="page-link bg-dark border-secondary text-light" href="?page=<?php echo $page - 1; ?>&search=<?php echo urlencode($search); ?>&category=<?php echo $category_filter; ?>&sort_by=<?php echo $sort_by; ?>&sort_order=<?php echo $sort_order; ?>">Previous</a>
+                    </li>
+                    <?php for ($i = 1; $i <= $total_pages; $i++): ?>
+                        <li class="page-item <?php echo $page == $i ? 'active' : ''; ?>">
+                            <a class="page-link <?php echo $page == $i ? 'bg-primary border-primary' : 'bg-dark border-secondary text-light'; ?>" href="?page=<?php echo $i; ?>&search=<?php echo urlencode($search); ?>&category=<?php echo $category_filter; ?>&sort_by=<?php echo $sort_by; ?>&sort_order=<?php echo $sort_order; ?>"><?php echo $i; ?></a>
+                        </li>
+                    <?php endfor; ?>
+                    <li class="page-item <?php echo $page >= $total_pages ? 'disabled' : ''; ?>">
+                        <a class="page-link bg-dark border-secondary text-light" href="?page=<?php echo $page + 1; ?>&search=<?php echo urlencode($search); ?>&category=<?php echo $category_filter; ?>&sort_by=<?php echo $sort_by; ?>&sort_order=<?php echo $sort_order; ?>">Next</a>
+                    </li>
+                </ul>
+            </nav>
+        <?php endif; ?>
     </div>
 </div>
 
