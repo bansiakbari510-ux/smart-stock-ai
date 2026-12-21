@@ -3,55 +3,100 @@ require_once dirname(__DIR__) . '/config/config.php';
 require_once dirname(__DIR__) . '/config/db.php';
 require_once dirname(__DIR__) . '/includes/auth_check.php';
 
-// Enforce role permission: Only Admin/Manager can delete products
-requireRoles(['Admin', 'Manager']);
+// Enforce login
+requireLogin();
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    // 1. Verify CSRF Token
-    $csrf_token = $_POST['csrf_token'] ?? '';
-    if (!verifyCSRFToken($csrf_token)) {
+    if (!verifyCSRFToken($_POST['csrf_token'] ?? '')) {
         $_SESSION['error_msg'] = 'Security verification failed. Invalid token.';
         header("Location: index.php");
         exit();
     }
-    
-    $product_id = intval($_POST['id'] ?? 0);
-    
-    if ($product_id <= 0) {
-        $_SESSION['error_msg'] = 'Invalid product ID.';
+
+    $id = isset($_POST['id']) ? intval($_POST['id']) : 0;
+    if ($id <= 0) {
+        $_SESSION['error_msg'] = 'Invalid invoice ID.';
         header("Location: index.php");
         exit();
     }
-    
+
     try {
         $db = Database::getInstance()->getConnection();
-        
-        // Fetch product info to log name
-        $p_stmt = $db->prepare("SELECT name, sku FROM products WHERE id = :id LIMIT 1");
-        $p_stmt->execute([':id' => $product_id]);
-        $product = $p_stmt->fetch();
-        
-        if ($product) {
-            // Delete product (on delete cascade handles stock_movements and sales_history, but RESTRICT is on categories and suppliers)
-            $stmt = $db->prepare("DELETE FROM products WHERE id = :id");
-            $stmt->execute([':id' => $product_id]);
-            
-            logMessage('INFO', "Product '{$product['name']}' (SKU: {$product['sku']}) deleted by " . $_SESSION['username']);
-            $_SESSION['success_msg'] = 'Product deleted successfully.';
-        } else {
-            $_SESSION['error_msg'] = 'Product not found.';
+
+        // 1. Fetch bill details
+        $bill_stmt = $db->prepare("SELECT bill_number FROM bills WHERE id = :id LIMIT 1");
+        $bill_stmt->execute([':id' => $id]);
+        $bill_num = $bill_stmt->fetchColumn();
+
+        if (!$bill_num) {
+            $_SESSION['error_msg'] = 'Bill record not found.';
+            header("Location: index.php");
+            exit();
         }
+
+        // Start transaction
+        $db->beginTransaction();
+
+        // 2. Fetch all sales history items for this bill
+        $items_stmt = $db->prepare("SELECT id, product_id, quantity FROM sales_history WHERE bill_id = :bill_id");
+        $items_stmt->execute([':bill_id' => $id]);
+        $items = $items_stmt->fetchAll();
+
+        foreach ($items as $item) {
+            $product_id = intval($item['product_id']);
+            $quantity = intval($item['quantity']);
+
+            // 3. Lock product row to prevent race conditions
+            $lock_stmt = $db->prepare("SELECT name, quantity FROM products WHERE id = :id FOR UPDATE");
+            $lock_stmt->execute([':id' => $product_id]);
+            $product = $lock_stmt->fetch();
+
+            if ($product) {
+                // 4. Restore product quantity
+                $p_update = $db->prepare("UPDATE products SET quantity = quantity + :qty WHERE id = :id");
+                $p_update->execute([
+                    ':qty' => $quantity,
+                    ':id'  => $product_id
+                ]);
+
+                // 5. Log Stock Movement (Stock In / Adjustment)
+                $m_stmt = $db->prepare("INSERT INTO stock_movements (product_id, type, quantity, reference_id, reason, created_by) 
+                                        VALUES (:product_id, 'Stock In', :qty, :ref_id, :reason, :user_id)");
+                $m_stmt->execute([
+                    ':product_id' => $product_id,
+                    ':qty'        => $quantity,
+                    ':ref_id'     => $item['id'],
+                    ':reason'     => "Returned stock due to deletion of Bill: $bill_num",
+                    ':user_id'    => $_SESSION['user_id']
+                ]);
+            }
+        }
+
+        // 6. Delete bill (Cascade will delete items in sales_history, but just in case, let's delete them)
+        $sh_delete = $db->prepare("DELETE FROM sales_history WHERE bill_id = :bill_id");
+        $sh_delete->execute([':bill_id' => $id]);
+
+        $bill_delete = $db->prepare("DELETE FROM bills WHERE id = :id");
+        $bill_delete->execute([':id' => $id]);
+
+        $db->commit();
+
+        // Clear forecasting cache
+        define('CACHE_FILE', ROOT_PATH . 'ai/forecast_cache.json');
+        if (file_exists(CACHE_FILE)) {
+            unlink(CACHE_FILE);
+        }
+
+        logMessage('INFO', "Deleted bill $bill_num (ID $id): returned items to inventory by " . $_SESSION['username']);
+        $_SESSION['success_msg'] = "Bill $bill_num deleted and associated items returned to stock.";
+
     } catch (PDOException $e) {
-        logMessage('ERROR', "Error deleting product ID $product_id: " . $e->getMessage());
-        // Check if constraint violation
-        if ($e->getCode() == '23000') {
-            $_SESSION['error_msg'] = 'Cannot delete product. It is referenced in active Purchase Orders or Sales History.';
-        } else {
-            $_SESSION['error_msg'] = 'A database error occurred. Failed to delete product.';
+        if ($db->inTransaction()) {
+            $db->rollBack();
         }
+        logMessage('ERROR', "Transaction failed deleting bill: " . $e->getMessage());
+        $_SESSION['error_msg'] = 'Database error occurred. Failed to delete invoice.';
     }
-} else {
-    $_SESSION['error_msg'] = 'Invalid request method.';
 }
 
 header("Location: index.php");
